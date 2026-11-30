@@ -36,12 +36,18 @@ def lut(name):
     return np.stack([np.interp(t, xs, cols[:, k]) for k in range(3)], 1).astype(np.uint8)
 
 
-def exif_f35(img):
+def exif_info(img):
+    """Focal equivalente 35 mm, distancia al sujeto (m) y fecha, si la foto los trae."""
+    out = {}
     try:
-        v = img.getexif().get_ifd(0x8769).get(0xA405)
-        return int(v) if v else None
+        ex = img.getexif().get_ifd(0x8769)
+        if ex.get(0xA405): out["f35"] = int(ex[0xA405])
+        d = ex.get(0x9206)
+        if d and 0 < float(d) < 1000: out["dist"] = float(d)
+        if ex.get(0x9003): out["date"] = str(ex[0x9003])[:16].replace(":", "-", 2)
     except Exception:
-        return None
+        pass
+    return out
 
 
 def font(size):
@@ -86,6 +92,9 @@ def main():
     ap.add_argument("--width", type=int, default=1200, help="ancho de la zona de imagen de salida")
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--list", action="store_true", help="listar cámaras y lentes")
+    ap.add_argument("--distance", type=float, help="distancia al objeto en m (por defecto: EXIF SubjectDistance si existe)")
+    ap.add_argument("--all-lenses", action="store_true", help="una imagen por cada lente de la cámara (en la carpeta de -o)")
+    ap.add_argument("--frame", nargs="?", const="auto", help="guardar además la foto real (sin tocar) con los recuadros de todas las lentes")
     a = ap.parse_args()
 
     if a.list or not a.photo:
@@ -96,20 +105,80 @@ def main():
         return
 
     cam = CAMERAS[a.camera]
-    L = get_lens(a.camera, a.lens)
     src = Image.open(a.photo)
-    f35 = a.iphone_mm or exif_f35(src) or 24
+    info = exif_info(src)
+    f35 = a.iphone_mm or info.get("f35") or 24
+    dist = a.distance if a.distance is not None else info.get("dist")
+    print(f"iPhone {f35:g} mm ({'EXIF' if not a.iphone_mm and info.get('f35') else 'manual/por defecto'}); "
+          f"distancia: {f'{dist:g} m' + (' (EXIF)' if a.distance is None else '') if dist else 'sin dato (usa --distance)'}")
     src = ImageOps.exif_transpose(src).convert("RGB")
-    W, H = src.size
-    vert = (H > W) if a.vertical == "auto" else a.vertical == "yes"
-    cols, rows = (cam["rows"], cam["cols"]) if vert else (cam["cols"], cam["rows"])
-    hT, vT = [math.radians(x) for x in ((L[1], L[0]) if vert else (L[0], L[1]))]
+    stem = os.path.splitext(os.path.basename(a.photo))[0]
+    dtag = f"_{dist:g}m" if dist else ""
+    lenses = cam["lenses"] if a.all_lenses else [get_lens(a.camera, a.lens)]
+    for L in lenses:
+        out = a.out
+        if a.all_lenses:
+            out = os.path.join(os.path.dirname(a.out) or ".", f"{stem}_{a.camera}_{L[0]}x{L[1]}_iphone{f35:g}mm{dtag}_{a.palette}.png")
+        render_one(a, cam, L, src, f35, dist, out)
+    if a.frame:
+        fp = a.frame if a.frame != "auto" else os.path.join(os.path.dirname(a.out) or ".", f"{stem}_{a.camera}_recuadros_iphone{f35:g}mm{dtag}.jpg")
+        frame_photo(a, cam, src, f35, dist, info.get("date"), fp)
 
-    # FOV del iPhone a partir de la diagonal 35 mm (43.27 mm) y el aspecto de la foto
+
+def fov_rect(W, H, f35, L, vert):
+    hT, vT = [math.radians(x) for x in ((L[1], L[0]) if vert else (L[0], L[1]))]
     diag = 43.267; s = math.hypot(W, H)
     hI = 2 * math.atan(diag * W / s / 2 / f35); vI = 2 * math.atan(diag * H / s / 2 / f35)
     cw = W * math.tan(hT / 2) / math.tan(hI / 2); ch = H * math.tan(vT / 2) / math.tan(vI / 2)
-    x0 = (W - cw) / 2; y0 = (H - ch) / 2
+    return (W - cw) / 2, (H - ch) / 2, cw, ch
+
+
+def fmt_m(m):
+    return f"{m:.2f} m".replace(".", ",") if m >= 1 else f"{m*100:.1f} cm".replace(".", ",")
+
+
+def frame_photo(a, cam, src, f35, dist, date, path):
+    """Foto real sin procesar con el recuadro de cada lente y su campo a la distancia dada."""
+    W, H = src.size
+    vert = (H > W) if a.vertical == "auto" else a.vertical == "yes"
+    FOOT = round(W * .05)
+    im = Image.new("RGB", (W, H + FOOT), "#0d0b0f"); im.paste(src)
+    d = ImageDraw.Draw(im, "RGBA")
+    fs = max(16, W // 70); f = font(fs)
+    cols = ["#ff3b2f", "#ffb000", "#22c55e", "#3b82f6", "#c084fc"]
+    sel = get_lens(a.camera, a.lens)
+    labels = []
+    for i, L in enumerate(cam["lenses"]):
+        x0, y0, cw, ch = fov_rect(W, H, f35, L, vert)
+        on = L == sel; col = "#f48a00" if on else cols[i % len(cols)]
+        lw = max(3, W // (400 if on else 700))
+        d.rectangle((x0, y0, x0 + cw, y0 + ch), outline=(0, 0, 0, 150), width=lw + 3)
+        d.rectangle((x0, y0, x0 + cw, y0 + ch), outline=col, width=lw)
+        t = f"{L[0]}°×{L[1]}°"
+        if dist:
+            t += f" · {fmt_m(2*dist*math.tan(math.radians(L[0])/2))} × {fmt_m(2*dist*math.tan(math.radians(L[1])/2))}"
+        if cw > W * 1.01 or ch > H * 1.01:
+            t += " (más que la foto)"
+        tw = d.textlength(t, font=f)
+        labels.append((t, col, min(W - tw - fs, max(fs * .5, x0 + fs * .5)), min(H - fs * 1.6, max(fs * .5, y0 + ch - fs * 1.7)), tw))
+    for t, col, tx, ty, tw in labels:
+        d.rectangle((tx - fs * .3, ty - fs * .2, tx + tw + fs * .3, ty + fs * 1.25), fill=(0, 0, 0, 190))
+        d.text((tx, ty), t, font=f, fill=col)
+    ft = f"{cam['name']} · {cam['cols']}×{cam['rows']} · foto iPhone 15 Pro {f35:g} mm · distancia {fmt_m(dist) if dist else 'sin dato'}"
+    if date: ft += " · " + date.replace("_", " ")
+    z = round(FOOT * .4)
+    while z > 8 and d.textlength(ft, font=font(z)) > W - FOOT * .6: z -= 1
+    d.text((FOOT * .3, H + FOOT * .25), ft, font=font(z), fill="#f3ede7")
+    im.save(path, quality=92)
+    print(f"OK {path}  (foto real con recuadros)")
+
+
+def render_one(a, cam, L, src, f35, dist, out_path):
+    W, H = src.size
+    vert = (H > W) if a.vertical == "auto" else a.vertical == "yes"
+    cols, rows = (cam["rows"], cam["cols"]) if vert else (cam["cols"], cam["rows"])
+    # FOV del iPhone a partir de la diagonal 35 mm (43.27 mm) y el aspecto de la foto
+    x0, y0, cw, ch = fov_rect(W, H, f35, L, vert)
 
     # Muestreo al detector (4x supermuestreo, zonas fuera de la foto marcadas)
     K = 4
@@ -188,12 +257,15 @@ def main():
     for k in range(6):
         t = hi - (hi - lo) * k / 5; y = by + bh * k / 5
         d.line((bx + 28, y, bx + 34, y), fill="#eee"); d.text((bx + 38, y - 10), f"{t:.1f}", font=f18, fill="#eee")
-    d.text((18, IH + 10), f"{cam['name']} · {cam['cols']}×{cam['rows']} · lente {L[0]}°×{L[1]}°", font=f22, fill="#f3ede7")
+    head = f"{cam['name']} · {cam['cols']}×{cam['rows']} · lente {L[0]}°×{L[1]}°"
+    if dist:
+        head += f" · a {fmt_m(dist)}: campo {fmt_m(2*dist*math.tan(math.radians(L[0])/2))} × {fmt_m(2*dist*math.tan(math.radians(L[1])/2))}"
+    d.text((18, IH + 10), head, font=f22, fill="#f3ede7")
     ifov = math.radians(L[0]) / cam["cols"] * 1000
     d.text((18, IH + 40), f"ε 0,95 · NETD {int(cam['netd']*1000)} mK · IFOV {ifov:.2f} mrad · simulación desde foto iPhone {f35:g} mm",
            font=f16, fill="#a99fa8")
-    out.save(a.out)
-    print(f"OK {a.out}  cámara={cam['name']} lente={L[0]}°×{L[1]}° iPhone={f35:g}mm "
+    out.save(out_path)
+    print(f"OK {out_path}  cámara={cam['name']} lente={L[0]}°×{L[1]}° iPhone={f35:g}mm "
           f"recorte={cw/W*100:.0f}%×{ch/H*100:.0f}% de la foto  rango={lo:.1f}–{hi:.1f} °C")
     if cw > W * 1.01 or ch > H * 1.01:
         print("Aviso: la lente ve más que la foto; la zona sin datos sale sombreada.")

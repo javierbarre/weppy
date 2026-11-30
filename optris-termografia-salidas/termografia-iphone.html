@@ -1,6 +1,7 @@
 <title>Simulador termográfico Optris</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <style>
 /* VOICE work, a technical instrument
@@ -58,6 +59,10 @@ th{text-align:left;font-weight:500;color:var(--mute);font-size:13px;border-botto
 td{padding:7px 8px;border-bottom:1px solid var(--edge);font-family:'JetBrains Mono',monospace;font-size:13px;white-space:nowrap}
 tr.on td{color:var(--acc)}
 .save{margin-top:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.btns{display:grid;gap:6px}
+.btns button{font:600 15px Inter,sans-serif;color:var(--ink);background:#0f0c12;border:1px solid var(--edge);border-radius:6px;padding:11px 12px;min-height:44px;cursor:pointer;text-align:left}
+.btns button:hover{border-color:var(--acc)}
+.btns button:disabled{opacity:.5;cursor:wait}
 .save img{width:120px;border:1px solid var(--edge);border-radius:4px}
 @media(max-width:900px){.main{grid-template-columns:minmax(0,1fr)}.lower{grid-template-columns:minmax(0,1fr)}.view{position:sticky;top:env(safe-area-inset-top,0px);z-index:2}body::before{content:"";position:fixed;top:0;left:0;right:0;height:env(safe-area-inset-top,0px);background:var(--bg);z-index:3}}
 @media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}}
@@ -78,7 +83,7 @@ tr.on td{color:var(--acc)}
     </div>
     <div class="panel">
       <h3 id="specT">Lentes</h3>
-      <div class="sl">Distancia al objeto<output id="dso"></output><input type="range" id="ds" min=".3" max="30" step=".1" value="3"></div>
+      <p class="note">A la distancia de la foto: <output id="dso"></output> (se cambia en “Foto de origen”).</p>
       <div class="scroll"><table><thead><tr><th>Lente</th><th>Focal</th><th>IFOV</th><th>Campo a d</th><th>Píxel a d</th><th>Mín. medible</th></tr></thead><tbody id="specB"></tbody></table></div>
       <p class="note">IFOV = campo horizontal / píxeles horizontales. “Mín. medible” = 3×3 píxeles, la regla habitual para medir un objeto con fiabilidad. Datos de fichas técnicas públicas: Xi 410 contrastada con la ficha del fabricante; el resto, valores aproximados.</p>
     </div>
@@ -105,6 +110,9 @@ tr.on td{color:var(--acc)}
         <option value="48">Principal 2× · 48 mm</option>
         <option value="77">Teleobjetivo 3× · 77 mm</option>
       </select>
+      <label class="f" for="dist">Distancia al objeto (m)</label>
+      <input type="number" id="dist" value="3" min="0.1" max="500" step="0.1">
+      <p class="note" id="distNote">El iPhone casi nunca guarda la distancia en la foto: si viene en EXIF se rellena sola; si no, ponela a mano (con el LiDAR de la app Medidas, por ejemplo).</p>
 
       <h2>Paleta</h2>
       <div class="pal" id="pal"></div>
@@ -130,7 +138,14 @@ tr.on td{color:var(--acc)}
       <label class="chk"><input type="checkbox" id="px">Ver píxeles del detector (sin interpolar)</label>
       <label class="chk"><input type="checkbox" id="spots" checked>Puntos máx / mín / centro</label>
 
-      <div class="save"><img id="snap" alt="Termografía generada"><span class="note">Mantené pulsada la miniatura (o clic derecho) para guardar la imagen.</span></div>
+      <h2>Guardar</h2>
+      <div class="btns">
+        <button type="button" id="dlT">Termografía actual (PNG)</button>
+        <button type="button" id="dlF">Foto real con recuadros (JPG)</button>
+        <button type="button" id="dlA">Todas las lentes + foto real (ZIP)</button>
+      </div>
+      <p class="note" id="dlNote">Los nombres de archivo llevan cámara, lente, focal del iPhone y distancia.</p>
+      <div class="save"><img id="snap" alt="Termografía generada"><img id="snapF" alt="Foto real con recuadros"><span class="note">También podés mantener pulsada una miniatura (o clic derecho) para guardarla.</span></div>
     </div>
   </div>
 
@@ -157,7 +172,7 @@ const PALS={
  alarm:['Alarma',null]
 };
 const $=id=>document.getElementById(id);
-const S={cam:CAMS[0],lens:2,pal:'iron',img:null,f35:24};
+const S={cam:CAMS[0],lens:2,pal:'iron',img:null,orig:null,f35:24,name:'ejemplo',date:''};
 let LUT=null;
 
 function hex(h){return[1,3,5].map(i=>parseInt(h.slice(i,i+2),16))}
@@ -182,36 +197,47 @@ $('cam').onchange=()=>{const old=S.cam.L[S.lens][0];S.cam=CAMS.find(c=>c.id===$(
   let best=0;S.cam.L.forEach((l,i)=>{if(Math.abs(l[0]-old)<Math.abs(S.cam.L[best][0]-old))best=i});S.lens=best;drawLens();go()};
 $('pal').innerHTML=Object.entries(PALS).map(([k,v])=>`<button type="button" data-k="${k}" aria-pressed="${k===S.pal}"><i style="background:${lutCss(k)}"></i>${v[0]}</button>`).join('');
 $('pal').onclick=e=>{const b=e.target.closest('button');if(!b)return;S.pal=b.dataset.k;[...$('pal').children].forEach(x=>x.setAttribute('aria-pressed',x===b));LUT=buildLut(S.pal);go()};
-['wL','wW','sky','bl','nz','tlo','thi','rlo','rhi','inv','px','spots','vert','ds'].forEach(id=>$(id).addEventListener('input',go));
+['wL','wW','sky','bl','nz','tlo','thi','rlo','rhi','inv','px','spots','vert','dist'].forEach(id=>$(id).addEventListener('input',go));
 $('auto').onchange=()=>{$('manual').hidden=$('auto').checked;go()};
 $('ip').onchange=()=>{S.f35=+$('ip').value;go()};
 
-/* ---------- EXIF: FocalLengthIn35mmFilm ---------- */
-function exifF35(buf){
-  const v=new DataView(buf);if(v.getUint16(0)!==0xFFD8)return null;let o=2;
+/* ---------- EXIF: focal 35 mm, distancia al sujeto, fecha ---------- */
+function readExif(buf){
+  const v=new DataView(buf),R={};if(v.getUint16(0)!==0xFFD8)return R;let o=2;
   while(o<v.byteLength-4){const m=v.getUint16(o),len=v.getUint16(o+2);
     if(m===0xFFE1&&v.getUint32(o+4)===0x45786966){const t=o+10,le=v.getUint16(t)===0x4949;
       const g16=p=>v.getUint16(p,le),g32=p=>v.getUint32(p,le);
       const ifd=(p,tag)=>{const n=g16(p);for(let i=0;i<n;i++){const e=p+2+i*12;if(g16(e)===tag)return e}return null};
-      const e0=ifd(t+g32(t+4),0x8769);if(!e0)return null;
-      const e1=ifd(t+g32(e0+8),0xA405);return e1?g16(e1+8):null}
+      const e0=ifd(t+g32(t+4),0x8769);if(!e0)return R;const ex=t+g32(e0+8);
+      let e=ifd(ex,0xA405);if(e)R.f35=g16(e+8);
+      e=ifd(ex,0x9206);if(e){const q=t+g32(e+8),n=g32(q),d=g32(q+4);if(d&&n&&n!==0xFFFFFFFF)R.dist=n/d}
+      e=ifd(ex,0xA40C);if(e)R.range=g16(e+8);
+      e=ifd(ex,0x9003);if(e){const q=t+g32(e+8);let str='';for(let i=0;i<19;i++)str+=String.fromCharCode(v.getUint8(q+i));R.date=str}
+      return R}
     if((m&0xFF00)!==0xFF00)break;o+=2+len}
-  return null}
+  return R}
 $('file').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
-  let f35=null;try{f35=exifF35(await f.slice(0,262144).arrayBuffer())}catch(_){}
+  let X={};try{X=readExif(await f.slice(0,262144).arrayBuffer())}catch(_){}
   const url=URL.createObjectURL(f),im=new Image();
-  im.onload=()=>{setSource(im,f.name);URL.revokeObjectURL(url);
-    if(f35){const opts=[...$('ip').options].map(o=>+o.value);const best=opts.reduce((a,b)=>Math.abs(b-f35)<Math.abs(a-f35)?b:a);
-      $('ip').value=best;S.f35=f35;$('exifNote').textContent=`EXIF: focal equivalente ${f35} mm → ${$('ip').selectedOptions[0].text}.`}
-    else $('exifNote').textContent='La foto no trae focal en EXIF: elegí abajo con qué cámara del iPhone se sacó.';
+  im.onload=()=>{setSource(im,f.name);
+    S.date=(X.date||'').replace(/^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d).*/,'$1-$2-$3_$4$5');
+    const msg=[];
+    if(X.f35){const opts=[...$('ip').options].map(o=>+o.value);const best=opts.reduce((a,b)=>Math.abs(b-X.f35)<Math.abs(a-X.f35)?b:a);
+      $('ip').value=best;S.f35=X.f35;msg.push(`EXIF: focal equivalente ${X.f35} mm → ${$('ip').selectedOptions[0].text}.`)}
+    else msg.push('La foto no trae focal en EXIF: elegí con qué cámara del iPhone se sacó.');
+    $('exifNote').textContent=msg.join(' ');
+    const RG=['','macro','cerca','lejos'];
+    if(X.dist&&X.dist<1000){$('dist').value=X.dist.toFixed(2);$('distNote').textContent=`Distancia leída del EXIF: ${X.dist.toFixed(2)} m.`}
+    else $('distNote').textContent='Esta foto no trae la distancia en EXIF'+(X.range?` (sólo dice “${RG[X.range]||'desconocida'}”)`:'')+': ponela a mano (por ejemplo con la app Medidas del iPhone).';
     go()};
-  im.onerror=()=>{$('exifNote').textContent='No se pudo abrir ese archivo. Probá con JPG o con “Más compatible” en Ajustes › Cámara › Formatos.'};
+  im.onerror=()=>{URL.revokeObjectURL(url);$('exifNote').textContent='No se pudo abrir ese archivo. Probá con JPG o con “Más compatible” en Ajustes › Cámara › Formatos.'};
   im.src=url};
 function setSource(im,name){
   const k=Math.min(1,2400/Math.max(im.naturalWidth||im.width,im.naturalHeight||im.height));
   const c=document.createElement('canvas');c.width=Math.round((im.naturalWidth||im.width)*k);c.height=Math.round((im.naturalHeight||im.height)*k);
   const x=c.getContext('2d');x.imageSmoothingQuality='high';x.drawImage(im,0,0,c.width,c.height);S.img=c;
+  S.orig=im;S.name=name?name.replace(/\.[^.]+$/,''):'ejemplo';if(!name)S.date='';
   $('srcTag').textContent=name||'Imagen de ejemplo';
   if(name)$('vert').checked=c.height>c.width}
 
@@ -299,10 +325,11 @@ function render(){
   ox.fillText('°C',bx,by-14);
   // footer
   ox.fillStyle='#0d0b0f';ox.fillRect(0,IH,W,FOOT);ox.font=mono(20);ox.fillStyle='#f3ede7';
-  ox.fillText(`${S.cam.n} · ${S.cam.c}×${S.cam.r} · lente ${L[0]}°×${L[1]}°`,18,IH+28);
+  {const dd=+$('dist').value||0,fw=2*dd*Math.tan(L[0]*Math.PI/360),fh=2*dd*Math.tan(L[1]*Math.PI/360);
+  ox.fillText(`${S.cam.n} · ${S.cam.c}×${S.cam.r} · lente ${L[0]}°×${L[1]}° · a ${fmtM(dd)}: campo ${fmtM(fw)} × ${fmtM(fh)}`,18,IH+28)}
   ox.font=mono(16);ox.fillStyle='#a99fa8';
   ox.fillText(`ε 0,95 · NETD ${Math.round(S.cam.netd*1000)} mK · IFOV ${(L[0]*Math.PI/180/S.cam.c*1000).toFixed(2)} mrad · simulación desde foto iPhone ${S.f35} mm`,18,IH+52);
-  $('snap').src=out.toDataURL('image/jpeg',.92);
+  $('snap').src=out.toDataURL('image/jpeg',.9);try{$('snapF').src=framedPhoto(900).toDataURL('image/jpeg',.85)}catch(_){}
   drawFrame();specs()}
 
 function drawFrame(){
@@ -318,11 +345,49 @@ function drawFrame(){
     const lx=Math.max(4,X(q.x)+4),ly=Math.max(18,Y(q.y)+18);fx.fillStyle='rgba(0,0,0,.7)';fx.fillRect(lx-3,ly-15,tw+6,20);fx.fillStyle=on?'#f48a00':'#fff';fx.fillText(t,lx,ly)})}
 
 function specs(){
-  const d=+$('ds').value;$('dso').textContent=d.toFixed(1)+' m';$('specT').textContent=`Lentes de la ${S.cam.n} (${S.cam.c}×${S.cam.r})`;
+  const d=+$('dist').value||1;$('dso').textContent=d.toFixed(1)+' m';$('specT').textContent=`Lentes de la ${S.cam.n} (${S.cam.c}×${S.cam.r})`;
   const len=m=>m>=1?m.toFixed(2)+' m':(m*100).toFixed(1)+' cm',mm=m=>m>=.01?(m*100).toFixed(1)+' cm':(m*1000).toFixed(1)+' mm';
   $('specB').innerHTML=S.cam.L.map((l,i)=>{const h=l[0]*Math.PI/180,v=l[1]*Math.PI/180,fw=2*d*Math.tan(h/2),fh=2*d*Math.tan(v/2),px=fw/S.cam.c;
     return `<tr class="${i===S.lens?'on':''}"><td>${l[0]}°×${l[1]}°</td><td>${l[2]?l[2]+' mm':'–'}</td><td>${(h/S.cam.c*1000).toFixed(2)} mrad</td><td>${len(fw)} × ${len(fh)}</td><td>${mm(px)}</td><td>${mm(px*3)}</td></tr>`}).join('')}
 
+function fmtM(m){return m>=1?m.toFixed(2).replace('.',',')+' m':(m*100).toFixed(1).replace('.',',')+' cm'}
+function baseName(L){const d=(+$('dist').value||0).toFixed(2).replace(/\.?0+$/,'');return `${S.cam.id}_${L[0]}x${L[1]}_iphone${S.f35}mm_${d}m`}
+function framedPhoto(maxS=4032){
+  const src=S.orig,W0=src.naturalWidth||src.width,H0=src.naturalHeight||src.height,k=Math.min(1,maxS/Math.max(W0,H0)),W=Math.round(W0*k),H=Math.round(H0*k);
+  const u=W/S.img.width,FOOT=Math.round(W*.06),c=document.createElement('canvas');c.width=W;c.height=H+FOOT;const x=c.getContext('2d');
+  x.drawImage(src,0,0,W,H);const dd=+$('dist').value||0,fs=Math.max(16,Math.round(W/70)),cols=['#ff3b2f','#ffb000','#22c55e','#3b82f6','#c084fc'];
+  x.font=`700 ${fs}px 'JetBrains Mono',monospace`;
+  const labels=[];
+  S.cam.L.forEach((L,i)=>{const R=rectFor(L),on=i===S.lens,col=on?'#f48a00':cols[i%cols.length];
+    const bx=R.x*u,by=R.y*u,bw=R.w*u,bh=R.h*u,lw=Math.max(3,W/(on?400:700));
+    x.lineWidth=lw+3;x.strokeStyle='rgba(0,0,0,.6)';x.strokeRect(bx,by,bw,bh);x.lineWidth=lw;x.strokeStyle=col;x.setLineDash(on?[]:[lw*4,lw*3]);x.strokeRect(bx,by,bw,bh);x.setLineDash([]);
+    const fw=2*dd*Math.tan(L[0]*Math.PI/360),fh=2*dd*Math.tan(L[1]*Math.PI/360),out=bw>W*1.01||bh>H*1.01;
+    const t=`${L[0]}°×${L[1]}° · ${fmtM(fw)} × ${fmtM(fh)}${out?' (más que la foto)':''}`,tw=x.measureText(t).width;
+    labels.push([t,col,Math.min(W-tw-fs,Math.max(fs*.5,bx+fs*.5)),Math.min(H-fs*.6,Math.max(fs*1.6,by+bh-fs*.6)),tw])});
+  labels.forEach(([t,col,tx,ty,tw])=>{x.fillStyle='rgba(0,0,0,.75)';x.fillRect(tx-fs*.3,ty-fs*1.1,tw+fs*.6,fs*1.45);x.fillStyle=col;x.fillText(t,tx,ty)});
+  x.fillStyle='#0d0b0f';x.fillRect(0,H,W,FOOT);x.fillStyle='#f3ede7';
+  const ft=`${S.cam.n} · ${S.cam.c}×${S.cam.r} · foto iPhone 15 Pro ${S.f35} mm · distancia ${fmtM(dd)}${S.date?' · '+S.date.replace(/_(\d\d)(\d\d)$/,' $1:$2'):''}`;
+  let fz=Math.round(FOOT*.34);do{x.font=`600 ${fz}px 'JetBrains Mono',monospace`;fz--}while(fz>8&&x.measureText(ft).width>W-FOOT*.6);
+  x.fillText(ft,FOOT*.3,H+FOOT*.62);
+  return c}
+const toBlob=(c,t,q)=>new Promise(r=>c.toBlob(r,t,q));
+let DL=null;(async()=>{try{DL=await window.claude?.use?.('downloads')}catch(_){}if(!DL)$('dlNote').textContent='Descarga directa no disponible aquí: mantené pulsada una miniatura para guardarla.'})();
+async function save(filename,blob){
+  if(!DL){$('dlNote').textContent='Descarga directa no disponible aquí: mantené pulsada una miniatura para guardarla.';return}
+  try{await DL.save({filename,data:blob});$('dlNote').textContent='Guardado: '+filename}
+  catch(e){const m={declined:'Descarga cancelada.',rate_limited:'Esperá un momento y probá de nuevo.',host_unavailable:'Esta app no puede guardar archivos: abrí la página en un navegador.'};$('dlNote').textContent=m[e&&e.code]||'No se pudo guardar aquí: mantené pulsada la miniatura.'}}
+function busy(on){['dlT','dlF','dlA'].forEach(k=>$(k).disabled=on)}
+$('dlT').onclick=async()=>{busy(true);render();await save(`${S.name}_${baseName(S.cam.L[S.lens])}_${S.pal}.png`,await toBlob(out,'image/png'));busy(false)};
+$('dlF').onclick=async()=>{busy(true);await save(`${S.name}_${S.cam.id}_recuadros_iphone${S.f35}mm_${(+$('dist').value).toFixed(2)}m.jpg`,await toBlob(framedPhoto(),'image/jpeg',.92));busy(false)};
+$('dlA').onclick=async()=>{
+  if(!window.JSZip){$('dlNote').textContent='No se pudo cargar el compresor ZIP.';return}
+  busy(true);const keep=S.lens,z=new JSZip();
+  try{for(let i=0;i<S.cam.L.length;i++){S.lens=i;$('dlNote').textContent=`Generando lente ${S.cam.L[i][0]}°…`;render();z.file(`${S.name}_${baseName(S.cam.L[i])}_${S.pal}.png`,await toBlob(out,'image/png'))}
+    S.lens=keep;render();z.file(`${S.name}_${S.cam.id}_recuadros_iphone${S.f35}mm.jpg`,await toBlob(framedPhoto(),'image/jpeg',.92));
+    const L=S.cam.L,dd=+$('dist').value||0;
+    z.file('datos.csv','lente;focal_mm;ifov_mrad;distancia_m;campo_ancho_m;campo_alto_m;pixel_mm\n'+L.map(l=>{const fw=2*dd*Math.tan(l[0]*Math.PI/360);return [l[0]+'x'+l[1],l[2]||'',(l[0]*Math.PI/180/S.cam.c*1000).toFixed(2),dd,fw.toFixed(3),(2*dd*Math.tan(l[1]*Math.PI/360)).toFixed(3),(fw/S.cam.c*1000).toFixed(2)].join(';')}).join('\n'));
+    await save(`${S.name}_${S.cam.id}_todas_las_lentes.zip`,await z.generateAsync({type:'blob'}))}
+  finally{S.lens=keep;drawLens();busy(false)}};
 let raf=0;function go(){['wL','wW','sky','bl','nz'].forEach(k=>$(k+'o').textContent=(+$(k).value).toFixed(k==='nz'?0:2));cancelAnimationFrame(raf);raf=requestAnimationFrame(()=>{try{render()}catch(err){console.error(err)}})}
 LUT=buildLut(S.pal);drawLens();setSource(sample(),null);
 (document.fonts?document.fonts.ready:Promise.resolve()).then(go);go();

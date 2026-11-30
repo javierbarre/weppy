@@ -26,7 +26,20 @@ Opciones útiles: `--palette iron|rainbow|rainbowhc|whitehot|blackhot|medical|al
 `--tmin/--tmax` (°C de lo más frío/caliente), `--range 20,45` (escala fija), `--invert`
 (foto nocturna: lo oscuro caliente), `--vertical yes|no|auto`, `--blur`, `--noise`, `--pixelated`.
 
-Para comparar lentes, generá una imagen por lente (`--lens 18`, `29`, `53`, `80`) y mostrálas juntas.
+Guardar todas las lentes y la foto real con recuadros:
+
+```bash
+python3 scripts/simulate.py FOTO.jpg --camera xi410 --all-lenses --frame --distance 1.5 -o salida/x.png
+```
+
+- `--all-lenses`: una termografía por lente, en la carpeta de `-o`, con nombre
+  `FOTO_xi410_53x31_iphone24mm_1.5m_iron.png` (cámara, lente, focal iPhone, distancia, paleta).
+- `--frame [ruta.jpg]`: guarda la foto original SIN procesar térmicamente, a resolución completa, con el
+  recuadro de cada lente (la elegida con `--lens` en naranja, más gruesa), el campo que cubre a esa
+  distancia y un pie con cámara, focal, distancia y fecha de la foto.
+- `--distance`: distancia al objeto en metros. Si no se pasa, se usa el EXIF `SubjectDistance` si la foto
+  lo trae. El iPhone casi nunca lo guarda: en ese caso pedile la distancia al usuario (puede medirla con
+  la app Medidas del iPhone, que usa el LiDAR) y avisá que sin ella no se calcula el campo en metros.
 Dejá claro siempre que es una simulación visual: la temperatura no se mide en una foto visible.
 
 ## 2. Cuadrícula a escala real para el monitor (LG 34UC88)
